@@ -21,12 +21,26 @@ import {
 
 export const exchangesApi = {
   async list(): Promise<ExchangeSummary[]> {
-    const [response, identity] = await Promise.all([listEvents(), getCurrentIdentity()]);
-    const remote = response.events.map((event) => mapApiEventToSummary(event, identity.sub));
+    const identity = await getCurrentIdentity().catch(() => null);
+    let remote: ExchangeSummary[] = [];
+    let remoteError: unknown = null;
+
+    try {
+      const response = await listEvents();
+      remote = response.events.map((event) => mapApiEventToSummary(event, identity?.sub ?? ''));
+    } catch (error) {
+      // A failing/empty remote list must never hide circles created on this device.
+      remoteError = error;
+    }
+
     const remoteIds = new Set(remote.map((item) => item.id));
-    const local = getUserCreatedEvents(identity.sub)
-      .filter((event) => !remoteIds.has(event.eventId))
-      .map((event) => mapApiEventToSummary(event, identity.sub));
+    const local = identity?.sub
+      ? getUserCreatedEvents(identity.sub)
+          .filter((event) => !remoteIds.has(event.eventId))
+          .map((event) => mapApiEventToSummary(event, identity.sub))
+      : [];
+
+    if (remoteError && local.length === 0) throw remoteError;
     return [...local, ...remote];
   },
 

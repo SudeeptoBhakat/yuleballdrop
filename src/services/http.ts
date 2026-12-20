@@ -55,6 +55,23 @@ interface ApiErrorPayload {
   fieldErrors?: FieldErrors;
 }
 
+/**
+ * API Gateway's SigV4 parser leaks raw errors such as
+ * "Invalid key=value pair (missing equal-sign) in Authorization header..."
+ * when a route/method isn't exposed. Replace them with something a guest can act on.
+ */
+export function friendlyApiMessage(message: string | undefined): string | undefined {
+  if (!message) return message;
+  if (
+    /Invalid key=value pair|Missing Authentication Token|Authorization header (must|requires)|not a valid key=value pair/i.test(
+      message,
+    )
+  ) {
+    return 'This action isn’t enabled on the server yet. Please ask your host to check the API configuration or try again later.';
+  }
+  return message;
+}
+
 export function getApiError(error: unknown, fallback = 'Something went wrong. Please try again.'): {
   message: string;
   status: number | null;
@@ -64,7 +81,7 @@ export function getApiError(error: unknown, fallback = 'Something went wrong. Pl
   if (axios.isAxiosError(error)) {
     const payload = error.response?.data as ApiErrorPayload | undefined;
     const status = error.response?.status ?? null;
-    let message = payload?.message;
+    let message = friendlyApiMessage(payload?.message);
     if (!message) {
       if (error.code === 'ECONNABORTED') message = 'The request took too long. Please check your connection and try again.';
       else if (!error.response) message = 'We couldn’t reach the server. Check your connection and try again.';
@@ -78,7 +95,13 @@ export function getApiError(error: unknown, fallback = 'Something went wrong. Pl
     };
   }
   if (error instanceof Error && error.message) {
-    return { message: error.message, status: null, code: null, fieldErrors: {} };
+    // ApiServiceError carries an HTTP status; keep it so callers can branch on
+    // 404 (not found) vs 409/410 (closed) instead of treating everything as unknown.
+    const status =
+      error.name === 'ApiServiceError'
+        ? ((error as Error & { status?: number | null }).status ?? null)
+        : null;
+    return { message: error.message, status, code: null, fieldErrors: {} };
   }
   return { message: fallback, status: null, code: null, fieldErrors: {} };
 }

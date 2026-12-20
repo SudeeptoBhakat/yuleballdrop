@@ -13,7 +13,7 @@ import {
 import { DEFAULT_NOTIFICATIONS } from '@/lib/constants';
 import { normalizePhone } from '@/lib/validation';
 import type { AuthSession, PasswordResetRequestResult, SignupInput, SignupResult, User } from '@/types';
-import { getApiError, http, setAuthTokenGetter } from '../http';
+import { setAuthTokenGetter } from '../http';
 import { friendlyCognitoError } from './cognitoErrors';
 import type { AuthService } from './types';
 
@@ -91,19 +91,9 @@ class CognitoAuthService implements AuthService {
   }
 
   private async loadProfile(fallbackEmail: string): Promise<User> {
-    const hasApiBase = Boolean((import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim());
-    if (hasApiBase) {
-      try {
-        const { data } = await http.get<User>('/users/me');
-        return data;
-      } catch (error) {
-        const apiError = getApiError(error);
-        if (apiError.status === 401) {
-          throw new Error(apiError.message);
-        }
-        // Fall back to Cognito user attributes if `/users/me` isn't provisioned yet.
-      }
-    }
+    // Profile details come straight from Cognito user attributes. The deployed
+    // API does not expose `/users/me` (it answers 403), so calling it on every
+    // sign-in only produced noisy failed requests.
     return this.buildUserFromCognito(fallbackEmail);
   }
 

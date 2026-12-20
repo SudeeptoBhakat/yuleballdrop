@@ -1,5 +1,6 @@
 import { fetchAuthSession, fetchUserAttributes } from 'aws-amplify/auth';
 import { AVATAR_COLORS } from '@/lib/constants';
+import { friendlyApiMessage } from './http';
 import type {
   Assignment,
   CurrencyCode,
@@ -178,6 +179,16 @@ async function getCurrentIdentity(): Promise<CurrentIdentity> {
   return { sub, name: name || 'You', email, idToken };
 }
 
+/**
+ * API Gateway answers requests for routes/methods it doesn't expose with a
+ * raw SigV4 parser error ("Invalid key=value pair (missing equal-sign) in
+ * Authorization header..."). friendlyApiMessage swaps that for a readable
+ * explanation instead of leaking it to a guest.
+ */
+function friendlyForbiddenMessage(message: string | undefined): string {
+  return friendlyApiMessage(message) || 'You are not authorized to perform this action.';
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -233,10 +244,7 @@ export async function apiRequest<T>(
       );
     }
     if (response.status === 403) {
-      throw new ApiServiceError(
-        body?.message || 'You are not authorized to perform this action.',
-        403,
-      );
+      throw new ApiServiceError(friendlyForbiddenMessage(body?.message), 403);
     }
     throw new ApiServiceError(
       body?.message || body?.error || `Request failed (HTTP ${response.status}).`,
@@ -253,39 +261,78 @@ export async function apiRequest<T>(
 
 const CREATED_EVENTS_STORAGE_PREFIX = 'yuleballdrop.created_events.v1:';
 
-function readUserCreatedEvents(sub: string): ApiEvent[] {
-  if (typeof window === 'undefined' || !sub) return [];
+function safeStorage(get: () => Storage): Storage | null {
   try {
-    const raw = window.sessionStorage.getItem(`${CREATED_EVENTS_STORAGE_PREFIX}${sub}`);
+    return get();
+  } catch {
+    return null;
+  }
+}
+
+function readEventsFromStorage(storage: Storage | null, key: string): ApiEvent[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ApiEvent[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as ApiEvent[]).filter(
+      (item): item is ApiEvent => Boolean(item) && typeof item === 'object' && typeof item.eventId === 'string',
+    );
   } catch {
     return [];
   }
 }
 
-export function saveUserCreatedEvent(sub: string, event: ApiEvent): void {
+/**
+ * Reads events created by this browser. `localStorage` is the primary store so
+ * a circle survives new tabs and reloads (sessionStorage was too fragile);
+ * legacy entries in `sessionStorage` are still picked up and migrated on write.
+ */
+function readUserCreatedEvents(sub: string): ApiEvent[] {
+  if (typeof window === 'undefined' || !sub) return [];
+  const key = `${CREATED_EVENTS_STORAGE_PREFIX}${sub}`;
+  const merged = new Map<string, ApiEvent>();
+  for (const storage of [safeStorage(() => window.sessionStorage), safeStorage(() => window.localStorage)]) {
+    for (const event of readEventsFromStorage(storage, key)) {
+      merged.set(event.eventId, event);
+    }
+  }
+  return Array.from(merged.values());
+}
+
+function writeUserCreatedEvents(sub: string, events: ApiEvent[]): void {
   if (typeof window === 'undefined' || !sub) return;
+  const key = `${CREATED_EVENTS_STORAGE_PREFIX}${sub}`;
+  const local = safeStorage(() => window.localStorage);
+  const session = safeStorage(() => window.sessionStorage);
   try {
-    const existing = readUserCreatedEvents(sub).filter((item) => item.eventId !== event.eventId);
-    window.sessionStorage.setItem(
-      `${CREATED_EVENTS_STORAGE_PREFIX}${sub}`,
-      JSON.stringify([event, ...existing]),
-    );
+    local?.setItem(key, JSON.stringify(events));
+  } catch {
+    // Fall back to session storage if localStorage is unavailable or full.
+    try {
+      session?.setItem(key, JSON.stringify(events));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+  try {
+    session?.removeItem(key);
   } catch {
     // Ignore storage errors.
   }
 }
 
+export function saveUserCreatedEvent(sub: string, event: ApiEvent): void {
+  if (!sub || !event?.eventId) return;
+  const existing = readUserCreatedEvents(sub).filter((item) => item.eventId !== event.eventId);
+  writeUserCreatedEvents(sub, [event, ...existing]);
+}
+
 export function removeUserCreatedEvent(sub: string, eventId: string): void {
-  if (typeof window === 'undefined' || !sub) return;
-  try {
-    const existing = readUserCreatedEvents(sub).filter((item) => item.eventId !== eventId);
-    window.sessionStorage.setItem(`${CREATED_EVENTS_STORAGE_PREFIX}${sub}`, JSON.stringify(existing));
-  } catch {
-    // Ignore storage errors.
-  }
+  if (!sub) return;
+  const existing = readUserCreatedEvents(sub).filter((item) => item.eventId !== eventId);
+  writeUserCreatedEvents(sub, existing);
 }
 
 export function getUserCreatedEvents(sub: string): ApiEvent[] {
@@ -340,6 +387,7 @@ export async function listEvents(): Promise<ListEventsResponse> {
 }
 
 export async function getEvent(eventId: string): Promise<ApiEvent> {
+  let remoteError: unknown = null;
   try {
     const data = await apiRequest<Record<string, unknown>>(
       `/events/${encodeURIComponent(eventId)}`,
@@ -353,25 +401,26 @@ export async function getEvent(eventId: string): Promise<ApiEvent> {
       return normalized;
     }
   } catch (error) {
-    if (!(error instanceof ApiServiceError) || (error.status !== 404 && error.status !== 500)) {
-      throw error;
-    }
+    // Remember the failure, but still try the list and local caches below:
+    // a misconfigured/missing GET route must not hide a circle we already know.
+    remoteError = error;
   }
 
-  // Fallback 1: check GET /events in case GET /events/{eventId} returned 404 or an unexpected shape.
+  // Fallback 1: check GET /events in case GET /events/{eventId} failed or returned an unexpected shape.
   const list = await listEvents().catch(() => null);
   const match = list?.events.find((item) => item.eventId === eventId);
   if (match) {
     return match;
   }
 
-  // Fallback 2: check events created in this session by the authenticated user.
+  // Fallback 2: check events created in this browser by the authenticated user.
   const identity = await getCurrentIdentity().catch(() => null);
   if (identity?.sub) {
     const cached = readUserCreatedEvents(identity.sub).find((item) => item.eventId === eventId);
     if (cached) return cached;
   }
 
+  if (remoteError instanceof ApiServiceError) throw remoteError;
   throw new ApiServiceError('Event not found.', 404);
 }
 
@@ -388,10 +437,36 @@ export async function listParticipants(eventId: string): Promise<ListParticipant
 }
 
 export async function joinEvent(eventId: string): Promise<JoinEventResponse> {
-  return apiRequest<JoinEventResponse>(
-    `/events/${encodeURIComponent(eventId)}/participants`,
-    { method: 'POST' },
-  );
+  const id = eventId.trim();
+  if (!id) {
+    throw new ApiServiceError('Enter an event ID or invitation code.', 400);
+  }
+
+  try {
+    // Live API route for joining by code / event ID.
+    return await apiRequest<JoinEventResponse>('/events/join', {
+      method: 'POST',
+      body: { eventId: id, code: id },
+    });
+  } catch (error) {
+    const status = error instanceof ApiServiceError ? error.status : null;
+    // Some deployments expose join as POST /events/{eventId}/participants.
+    if (status === 400 || status === 403 || status === 404 || status === 405) {
+      try {
+        return await apiRequest<JoinEventResponse>(
+          `/events/${encodeURIComponent(id)}/participants`,
+          { method: 'POST' },
+        );
+      } catch (fallbackError) {
+        // If the fallback route isn't deployed either, surface the original error.
+        if (fallbackError instanceof ApiServiceError && fallbackError.status === 403) {
+          throw error;
+        }
+        throw fallbackError;
+      }
+    }
+    throw error;
+  }
 }
 
 export async function getWishlist(eventId: string): Promise<ApiWishlistData> {
