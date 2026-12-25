@@ -387,11 +387,13 @@ export default function ExchangeDetailsPage() {
     if (!detail || joining) return;
     setJoining(true);
     try {
-      await exchangesApi.joinByCode(detail.id);
+      const result = await exchangesApi.joinByCode(detail.id);
       if (!mounted.current) return;
       toast({
-        title: `Welcome to ${detail.name}`,
-        description: 'Your seat is saved. Add a wish or two before the draw.',
+        title: result.alreadyMember ? `You’re already part of ${detail.name}` : `Welcome to ${detail.name}`,
+        description: result.alreadyMember
+          ? 'Your seat was already saved — refreshing the circle.'
+          : 'Your seat is saved. Add a wish or two before the draw.',
         variant: 'success',
       });
       setReloadKey((key) => key + 1);
@@ -641,31 +643,44 @@ export default function ExchangeDetailsPage() {
                   value={formatBudgetRange(detail.budgetMin, detail.budgetMax, detail.currency)}
                   note="A comfortable range per gift — wishlist prices show whether they fit."
                 />
-                <div className="glass-soft p-4">
-                  <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-silver/60">
-                    <BookHeart className="h-3.5 w-3.5 text-ice-300" aria-hidden="true" />
-                    Wishlists ready
+                {detail.participantsRestricted ? (
+                  <div className="glass-soft p-4">
+                    <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-silver/60">
+                      <BookHeart className="h-3.5 w-3.5 text-ice-300" aria-hidden="true" />
+                      Wishlists ready
+                    </div>
+                    <div className="mt-2.5 font-display text-[15px] font-semibold text-snow">Members only</div>
+                    <p className="mt-2 text-[11.5px] leading-relaxed text-silver/70">
+                      Join this circle to see who has tucked away a wishlist.
+                    </p>
                   </div>
-                  <div className="mt-2.5 flex items-baseline gap-2">
-                    <span className="font-display text-[15px] font-semibold text-snow">
-                      {detail.wishlistReadyCount} of {detail.joinedCount}
-                    </span>
-                    <span className="text-[11.5px] text-silver/65">guests</span>
+                ) : (
+                  <div className="glass-soft p-4">
+                    <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-silver/60">
+                      <BookHeart className="h-3.5 w-3.5 text-ice-300" aria-hidden="true" />
+                      Wishlists ready
+                    </div>
+                    <div className="mt-2.5 flex items-baseline gap-2">
+                      <span className="font-display text-[15px] font-semibold text-snow">
+                        {detail.wishlistReadyCount} of {detail.joinedCount}
+                      </span>
+                      <span className="text-[11.5px] text-silver/65">guests</span>
+                    </div>
+                    <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]" aria-hidden="true">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-ice-400 via-ice-300 to-gold-300 transition-[width] duration-700"
+                        style={{ width: `${readyPct}%` }}
+                      />
+                    </div>
+                    <p className="mt-2 text-[11.5px] leading-relaxed text-silver/70">
+                      {detail.joinedCount === 0
+                        ? 'No one has joined yet.'
+                        : missingWishlists === 0
+                          ? 'Every joined guest has tucked away at least one wish.'
+                          : `${pluralize(missingWishlists, 'guest')} still dreaming up ${missingWishlists === 1 ? 'a wish' : 'wishes'}.`}
+                    </p>
                   </div>
-                  <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]" aria-hidden="true">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-ice-400 via-ice-300 to-gold-300 transition-[width] duration-700"
-                      style={{ width: `${readyPct}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-[11.5px] leading-relaxed text-silver/70">
-                    {detail.joinedCount === 0
-                      ? 'No one has joined yet.'
-                      : missingWishlists === 0
-                        ? 'Every joined guest has tucked away at least one wish.'
-                        : `${pluralize(missingWishlists, 'guest')} still dreaming up ${missingWishlists === 1 ? 'a wish' : 'wishes'}.`}
-                  </p>
-                </div>
+                )}
               </div>
             </section>
 
@@ -675,36 +690,69 @@ export default function ExchangeDetailsPage() {
                 icon={<Users className="h-[18px] w-[18px]" aria-hidden="true" />}
                 title="Around the table"
                 subtitle={
-                  isOrganizer
-                    ? 'Everyone in this circle and whether their wishlist is ready. Invited guests join the draw only once they accept.'
-                    : 'Everyone in this circle. You can see whether wishlists are ready — never what’s on them.'
+                  detail.participantsRestricted
+                    ? 'The guest list is protected. Preview the evening above, then join to see who’s gathered.'
+                    : isOrganizer
+                      ? 'Everyone in this circle and whether their wishlist is ready. Invited guests join the draw only once they accept.'
+                      : 'Everyone in this circle. You can see whether wishlists are ready — never what’s on them.'
                 }
                 aside={
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="ice">{pluralize(joined.length, 'joined guest')}</Badge>
-                    {invited.length > 0 ? <Badge variant="gold">{invited.length} invited</Badge> : null}
-                    {withdrawn.length > 0 && isOrganizer ? (
-                      <Badge variant="muted">{withdrawn.length} withdrawn</Badge>
-                    ) : null}
-                  </div>
+                  detail.participantsRestricted ? undefined : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="ice">{pluralize(joined.length, 'joined guest')}</Badge>
+                      {invited.length > 0 ? <Badge variant="gold">{invited.length} invited</Badge> : null}
+                      {withdrawn.length > 0 && isOrganizer ? (
+                        <Badge variant="muted">{withdrawn.length} withdrawn</Badge>
+                      ) : null}
+                    </div>
+                  )
                 }
               />
 
-              <ul className="mt-5 space-y-2.5">
-                {detail.participants
-                  .filter((participant) => participant.status !== 'withdrawn' || isOrganizer)
-                  .map((participant) => (
-                    <ParticipantRow key={participant.id} participant={participant} isOrganizerView={isOrganizer} />
-                  ))}
-              </ul>
+              {detail.participantsRestricted ? (
+                <div className="mt-5 flex flex-col items-center rounded-2xl border border-dashed border-ice-200/20 bg-midnight-950/25 px-4 py-7 text-center">
+                  <span className="flex h-11 w-11 items-center justify-center rounded-full border border-ice-300/25 bg-ice-400/[0.07] text-ice-200">
+                    <LockKeyhole className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <h3 className="mt-3 font-display text-base font-semibold text-snow">
+                    Only members can see the guest list
+                  </h3>
+                  <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-silver">
+                    {detail.status === 'open'
+                      ? 'Take a seat in this circle to see who’s around the table and which wishlists are ready.'
+                      : 'Invitations for this circle are closed, so the guest list stays with its members.'}
+                  </p>
+                  {!me && detail.status === 'open' ? (
+                    <Button
+                      className="mt-4"
+                      onClick={handleJoin}
+                      loading={joining}
+                      disabled={joining}
+                      leftIcon={<PartyPopper className="h-4 w-4" />}
+                    >
+                      Join this exchange
+                    </Button>
+                  ) : null}
+                </div>
+              ) : (
+                <>
+                  <ul className="mt-5 space-y-2.5">
+                    {detail.participants
+                      .filter((participant) => participant.status !== 'withdrawn' || isOrganizer)
+                      .map((participant) => (
+                        <ParticipantRow key={participant.id} participant={participant} isOrganizerView={isOrganizer} />
+                      ))}
+                  </ul>
 
-              {!isOrganizer ? (
-                <p className="mt-4 flex items-start gap-2 text-[11.5px] leading-relaxed text-silver/60">
-                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ice-300" aria-hidden="true" />
-                  Guest emails and wishlists are private. Only your host can see contact details, and only your
-                  Secret Santa can read your wishlist after the draw.
-                </p>
-              ) : null}
+                  {!isOrganizer ? (
+                    <p className="mt-4 flex items-start gap-2 text-[11.5px] leading-relaxed text-silver/60">
+                      <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ice-300" aria-hidden="true" />
+                      Guest emails and wishlists are private. Only your host can see contact details, and only your
+                      Secret Santa can read your wishlist after the draw.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </section>
 
             {/* Organizer desk */}

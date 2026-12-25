@@ -240,8 +240,12 @@ export default function JoinPage() {
         currency: preview.currency,
       });
       toast({
-        title: `Welcome to ${preview.name}`,
-        description: `Your seat is saved${user ? `, ${firstName(user.name)}` : ''}. Add a wish or two before the draw.`,
+        title: result.alreadyMember
+          ? `You’re already part of ${preview.name}`
+          : `Welcome to ${preview.name}`,
+        description: result.alreadyMember
+          ? 'Your seat was already saved — opening the circle.'
+          : `Your seat is saved${user ? `, ${firstName(user.name)}` : ''}. Add a wish or two before the draw.`,
         variant: 'success',
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -482,8 +486,12 @@ export default function JoinPage() {
                           const result = await exchangesApi.joinByCode(normalizedParam);
                           if (!mounted.current) return;
                           toast({
-                            title: 'You joined the exchange!',
-                            description: 'Your seat is saved. Add a wish or two before the draw.',
+                            title: result.alreadyMember
+                              ? 'You’re already in this circle'
+                              : 'You joined the exchange!',
+                            description: result.alreadyMember
+                              ? 'Your seat was already saved — opening the exchange.'
+                              : 'Your seat is saved. Add a wish or two before the draw.',
                             variant: 'success',
                           });
                           navigate(`/exchanges/${encodeURIComponent(result.exchangeId)}`);
@@ -608,18 +616,24 @@ export default function JoinPage() {
                   {/* Circle */}
                   <div className="mt-5 flex flex-col gap-4 rounded-2xl border border-white/[0.08] bg-midnight-950/30 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex min-w-0 items-center gap-3.5">
-                      <div className="flex shrink-0 -space-x-2.5">
-                        {preview.circlePreview.map((member, index) => (
-                          <Avatar
-                            key={`${member.name}-${index}`}
-                            name={member.name}
-                            color={member.color}
-                            size="md"
-                            ring
-                            className={index >= 4 ? 'hidden sm:inline-flex' : undefined}
-                          />
-                        ))}
-                      </div>
+                      {preview.circlePreview.length > 0 ? (
+                        <div className="flex shrink-0 -space-x-2.5">
+                          {preview.circlePreview.map((member, index) => (
+                            <Avatar
+                              key={`${member.name}-${index}`}
+                              name={member.name}
+                              color={member.color}
+                              size="md"
+                              ring
+                              className={index >= 4 ? 'hidden sm:inline-flex' : undefined}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-ice-300/25 bg-ice-400/[0.07] text-ice-200">
+                          <Users className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                      )}
                       <div className="min-w-0">
                         <p className="text-[13px] font-medium text-snow">
                           {pluralize(preview.joinedCount, 'guest')} already gathered
@@ -630,7 +644,9 @@ export default function JoinPage() {
                                 .slice(0, 4)
                                 .map((member) => (member.isYou ? `${firstName(member.name)} (you)` : firstName(member.name)))
                                 .join(', ') + (preview.joinedCount > 4 ? ` and ${preview.joinedCount - 4} more` : '')
-                            : 'Be the first to pull up a chair.'}
+                            : preview.joinedCount > 0
+                              ? 'Join the circle to see who’s already around the table.'
+                              : 'Be the first to pull up a chair.'}
                         </p>
                       </div>
                     </div>

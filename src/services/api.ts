@@ -44,6 +44,8 @@ export interface ApiEvent {
   description?: string;
   currency?: CurrencyCode;
   wishlistDeadline?: string;
+  /** Some deployments include the participant list with event details. */
+  participants?: ApiParticipant[];
 }
 
 export interface CreateEventResponse {
@@ -436,6 +438,38 @@ export async function listParticipants(eventId: string): Promise<ListParticipant
   };
 }
 
+/**
+ * A join POST can answer 409/400 when the caller is already a participant
+ * (for example after a double-click or returning to an invite link).
+ */
+export function isAlreadyParticipantError(error: unknown): boolean {
+  if (!(error instanceof ApiServiceError)) return false;
+  if (error.status !== 400 && error.status !== 403 && error.status !== 409 && error.status !== 422) {
+    return false;
+  }
+  return /\balready\b.*\b(?:participants?|members?|joined|(?:in|part\s+of)\s+(?:this|the)\s+(?:event|exchange|circle))\b|\bparticipants?\s+already\s+exists?\b/i.test(
+    error.message,
+  );
+}
+
+function isMissingJoinRouteError(error: unknown): boolean {
+  if (!(error instanceof ApiServiceError)) return false;
+  if (error.status === 405) return true;
+  // API Gateway answers an unexposed route/method with a raw SigV4 403, which
+  // apiRequest converts to this friendly message.
+  if (error.status === 403 && /enabled on the server/i.test(error.message)) {
+    return true;
+  }
+  // Only fall back on a 404 when it explicitly describes a missing route, not
+  // when the event itself is missing.
+  return (
+    error.status === 404 &&
+    /\b(?:route|method|endpoint|resource)\b.*\b(?:not found|does not exist|missing)\b/i.test(
+      error.message,
+    )
+  );
+}
+
 export async function joinEvent(eventId: string): Promise<JoinEventResponse> {
   const id = eventId.trim();
   if (!id) {
@@ -443,27 +477,20 @@ export async function joinEvent(eventId: string): Promise<JoinEventResponse> {
   }
 
   try {
-    // Live API route for joining by code / event ID.
-    return await apiRequest<JoinEventResponse>('/events/join', {
-      method: 'POST',
-      body: { eventId: id, code: id },
-    });
+    // Primary route: POST /events/{eventId}/participants (membership is checked
+    // server-side by the participant authorization on this resource).
+    return await apiRequest<JoinEventResponse>(
+      `/events/${encodeURIComponent(id)}/participants`,
+      { method: 'POST' },
+    );
   } catch (error) {
-    const status = error instanceof ApiServiceError ? error.status : null;
-    // Some deployments expose join as POST /events/{eventId}/participants.
-    if (status === 400 || status === 403 || status === 404 || status === 405) {
-      try {
-        return await apiRequest<JoinEventResponse>(
-          `/events/${encodeURIComponent(id)}/participants`,
-          { method: 'POST' },
-        );
-      } catch (fallbackError) {
-        // If the fallback route isn't deployed either, surface the original error.
-        if (fallbackError instanceof ApiServiceError && fallbackError.status === 403) {
-          throw error;
-        }
-        throw fallbackError;
-      }
+    // Compatibility fallback for older deployments that only expose /events/join.
+    // Genuine authorization 403s are surfaced instead of being retried elsewhere.
+    if (isMissingJoinRouteError(error)) {
+      return apiRequest<JoinEventResponse>('/events/join', {
+        method: 'POST',
+        body: { eventId: id, code: id },
+      });
     }
     throw error;
   }
@@ -615,7 +642,9 @@ export function mapApiEventToDetail(
   event: ApiEvent,
   apiParticipants: ApiParticipant[],
   currentUser: { sub: string; name: string; email: string },
+  options: { participantsRestricted?: boolean } = {},
 ): ExchangeDetail {
+  const participantsRestricted = Boolean(options.participantsRestricted);
   const participants = mapParticipants(apiParticipants, currentUser);
   const joined = participants.filter((p) => p.status === 'joined');
   const withdrawn = participants.filter((p) => p.status === 'withdrawn');
@@ -638,6 +667,11 @@ export function mapApiEventToDetail(
       : joined.length < 3
         ? 'Gather at least 3 joined guests before drawing names.'
         : null;
+  // When the participant list is protected (403 for non-members), fall back to
+  // the public count on the event so the page does not claim nobody has joined.
+  // Once the list is authorized, its joined rows are authoritative.
+  const eventJoinedCount = event.joinedCount ?? event.participantCount;
+  const joinedCount = participantsRestricted ? (eventJoinedCount ?? 0) : joined.length;
 
   return {
     id: event.eventId,
@@ -652,10 +686,10 @@ export function mapApiEventToDetail(
     budgetMin: Number(event.budgetMin),
     budgetMax: Number(event.budgetMax),
     currency: event.currency ?? 'INR',
-    joinedCount: joined.length,
+    joinedCount,
     invitedCount: 0,
     withdrawnCount: withdrawn.length,
-    activeCount: joined.length,
+    activeCount: joinedCount,
     wishlistReadyCount,
     myWishlistCount: me?.hasWishlist ? 1 : 0,
     inviteCode: event.eventId,
@@ -666,6 +700,7 @@ export function mapApiEventToDetail(
     isPast,
     myParticipantId: currentUser.sub,
     participants,
+    participantsRestricted,
     restrictions: isOrganizer ? [] : null,
     canDraw,
     drawBlockedReason,

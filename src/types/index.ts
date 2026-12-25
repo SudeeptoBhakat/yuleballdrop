@@ -77,6 +77,11 @@ export interface ExchangeSummary {
 export interface ExchangeDetail extends ExchangeSummary {
   organizerId: string;
   participants: Participant[];
+  /**
+   * True when the event is visible but the participant list was refused by the
+   * API (for example a non-member opening the details page before joining).
+   */
+  participantsRestricted: boolean;
   /** Present only for the organizer. */
   restrictions: RestrictionRule[] | null;
   canDraw: boolean;
