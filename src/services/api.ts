@@ -458,11 +458,8 @@ export async function joinEvent(eventId: string): Promise<JoinEventResponse> {
     throw new ApiServiceError('Enter an event ID or invitation code.', 400);
   }
 
-  // Joining is handled by the dedicated POST /events/join route. Do not use
-  // POST /events/{eventId}/participants here: that resource is only for
-  // reading/authorizing the participant list, and its POST method is not an
-  // enabled join route (API Gateway returns 403).
-  return apiRequest<JoinEventResponse>('/events/join', {
+
+  return apiRequest<JoinEventResponse>(`/events/${eventId}`, {
     method: 'POST',
     body: { eventId: id, code: id },
   });
