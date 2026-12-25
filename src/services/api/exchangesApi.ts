@@ -148,9 +148,9 @@ export const exchangesApi = {
     const trimmed = eventId.trim();
     let alreadyMember = false;
 
-    // Step 2: POST /events/{eventId}/participants. The POST itself is the
-    // authoritative membership check: an "already a participant" response
-    // means the caller is already a member, not that joining failed.
+    // Step 2: POST /events/join. The join POST itself is the authoritative
+    // membership check: an "already a participant" response means the caller
+    // is already a member, not that joining failed.
     try {
       const response = await joinEvent(trimmed);
       if (/\balready\b/i.test(response.message ?? '')) {

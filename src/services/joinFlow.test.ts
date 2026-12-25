@@ -118,7 +118,7 @@ describe('invite preview and join sequence', () => {
     expect(preview.alreadyMember).toBe(true);
   });
 
-  it('joins with POST /events/{eventId}/participants and then lists participants with GET', async () => {
+  it('joins with POST /events/join and then lists participants with GET', async () => {
     const { requests } = recordFetch([
       () => jsonResponse({ message: 'Joined event successfully.' }, 200),
       () => jsonResponse({ message: 'Participants retrieved successfully', count: 2, participants }),
@@ -127,8 +127,10 @@ describe('invite preview and join sequence', () => {
     const result = await exchangesApi.joinByCode(EVENT_ID);
 
     expect(requests.map((request) => request.method)).toEqual(['POST', 'GET']);
-    expect(requests[0].url).toMatch(/\/events\/evt-1\/participants$/);
+    expect(requests[0].url).toMatch(/\/events\/join$/);
+    expect(requests[0].body).toEqual({ eventId: EVENT_ID, code: EVENT_ID });
     expect(requests[1].url).toMatch(/\/events\/evt-1\/participants$/);
+    expect(requests.some((request) => request.method === 'POST' && request.url.includes('/participants'))).toBe(false);
     expect(result).toMatchObject({
       exchangeId: EVENT_ID,
       joined: true,
@@ -146,6 +148,7 @@ describe('invite preview and join sequence', () => {
     const result = await exchangesApi.joinByCode(EVENT_ID);
 
     expect(requests.map((request) => request.method)).toEqual(['POST', 'GET']);
+    expect(requests[0].url).toMatch(/\/events\/join$/);
     expect(result).toMatchObject({
       exchangeId: EVENT_ID,
       joined: false,
@@ -165,6 +168,7 @@ describe('invite preview and join sequence', () => {
     });
     expect(requests).toHaveLength(1);
     expect(requests[0].method).toBe('POST');
+    expect(requests[0].url).toMatch(/\/events\/join$/);
   });
 
   it('keeps a successful join successful if the immediate participant read is not visible yet', async () => {
@@ -176,6 +180,7 @@ describe('invite preview and join sequence', () => {
     const result = await exchangesApi.joinByCode(EVENT_ID);
 
     expect(requests).toHaveLength(2);
+    expect(requests[0].url).toMatch(/\/events\/join$/);
     expect(result).toMatchObject({ joined: true, alreadyMember: false, participants: [] });
   });
 });
@@ -243,33 +248,19 @@ describe('joinEvent route handling', () => {
     });
   });
 
-  it('uses POST /events/{eventId}/participants as the primary route', async () => {
+  it('uses POST /events/join and never POSTs to the participants resource', async () => {
     const { requests } = recordFetch([() => jsonResponse({ message: 'Joined' }, 200)]);
 
     await joinEvent(EVENT_ID);
 
     expect(requests).toHaveLength(1);
     expect(requests[0].method).toBe('POST');
-    expect(requests[0].url).toMatch(/\/events\/evt-1\/participants$/);
+    expect(requests[0].url).toMatch(/\/events\/join$/);
+    expect(requests[0].body).toEqual({ eventId: EVENT_ID, code: EVENT_ID });
+    expect(requests[0].url).not.toContain('/participants');
   });
 
-  it('falls back to POST /events/join only when the participants route is unavailable', async () => {
-    const { requests } = recordFetch([
-      () => jsonResponse({ message: 'Missing Authentication Token' }, 403),
-      () => jsonResponse({ message: 'Joined' }, 200),
-    ]);
-
-    await joinEvent(EVENT_ID);
-
-    expect(requests).toHaveLength(2);
-    expect(requests[0].method).toBe('POST');
-    expect(requests[0].url).toMatch(/\/events\/evt-1\/participants$/);
-    expect(requests[1].method).toBe('POST');
-    expect(requests[1].url).toMatch(/\/events\/join$/);
-    expect(requests[1].body).toEqual({ eventId: EVENT_ID, code: EVENT_ID });
-  });
-
-  it('surfaces a genuine authorization 403 without retrying another route', async () => {
+  it('surfaces a join authorization 403 without retrying another route', async () => {
     const { requests } = recordFetch([
       () => jsonResponse({ message: 'You are not allowed to join this event.' }, 403),
     ]);
@@ -279,6 +270,7 @@ describe('joinEvent route handling', () => {
       message: 'You are not allowed to join this event.',
     });
     expect(requests).toHaveLength(1);
+    expect(requests[0].url).toMatch(/\/events\/join$/);
   });
 
   it('recognises common already-member conflict messages', () => {

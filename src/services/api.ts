@@ -452,48 +452,20 @@ export function isAlreadyParticipantError(error: unknown): boolean {
   );
 }
 
-function isMissingJoinRouteError(error: unknown): boolean {
-  if (!(error instanceof ApiServiceError)) return false;
-  if (error.status === 405) return true;
-  // API Gateway answers an unexposed route/method with a raw SigV4 403, which
-  // apiRequest converts to this friendly message.
-  if (error.status === 403 && /enabled on the server/i.test(error.message)) {
-    return true;
-  }
-  // Only fall back on a 404 when it explicitly describes a missing route, not
-  // when the event itself is missing.
-  return (
-    error.status === 404 &&
-    /\b(?:route|method|endpoint|resource)\b.*\b(?:not found|does not exist|missing)\b/i.test(
-      error.message,
-    )
-  );
-}
-
 export async function joinEvent(eventId: string): Promise<JoinEventResponse> {
   const id = eventId.trim();
   if (!id) {
     throw new ApiServiceError('Enter an event ID or invitation code.', 400);
   }
 
-  try {
-    // Primary route: POST /events/{eventId}/participants (membership is checked
-    // server-side by the participant authorization on this resource).
-    return await apiRequest<JoinEventResponse>(
-      `/events/${encodeURIComponent(id)}/participants`,
-      { method: 'POST' },
-    );
-  } catch (error) {
-    // Compatibility fallback for older deployments that only expose /events/join.
-    // Genuine authorization 403s are surfaced instead of being retried elsewhere.
-    if (isMissingJoinRouteError(error)) {
-      return apiRequest<JoinEventResponse>('/events/join', {
-        method: 'POST',
-        body: { eventId: id, code: id },
-      });
-    }
-    throw error;
-  }
+  // Joining is handled by the dedicated POST /events/join route. Do not use
+  // POST /events/{eventId}/participants here: that resource is only for
+  // reading/authorizing the participant list, and its POST method is not an
+  // enabled join route (API Gateway returns 403).
+  return apiRequest<JoinEventResponse>('/events/join', {
+    method: 'POST',
+    body: { eventId: id, code: id },
+  });
 }
 
 export async function getWishlist(eventId: string): Promise<ApiWishlistData> {
